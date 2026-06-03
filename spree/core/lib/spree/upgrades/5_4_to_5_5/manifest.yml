@@ -1,0 +1,118 @@
+# Spree 5.4 → 5.5 upgrade manifest.
+#
+# Read by `spree upgrade` (the @spree/cli command). Mirrors the canonical
+# docs at docs/developer/upgrades/5.4-to-5.5.mdx. When the doc changes,
+# this file must change too.
+#
+# Step kinds:
+#   shell:  free-form command (rendered, prompted, executed via the CLI's
+#           container exec)
+#   rails:  `bin/rails <command>` shorthand
+#   rake:   `bin/rake <task>` shorthand
+#   manual: print description + docs link, no command (user does it,
+#           confirms when done)
+#
+# All `kind: rake` steps must reference idempotent tasks. The full upgrade
+# can be safely re-run; partial completion never leaves a broken state.
+---
+from: "5.4"
+to: "5.5"
+docs: "https://spreecommerce.org/docs/developer/upgrades/5.4-to-5.5"
+
+steps:
+  - id: bundle
+    name: "Update Spree gems"
+    kind: shell
+    command: "bundle update"
+    automated: true
+    idempotent: true
+
+  - id: migrations
+    name: "Install + run pending database migrations"
+    kind: rails
+    # Compound — install copies gem migrations into db/migrate/, then run
+    # them. Both steps idempotent (install skips already-copied files).
+    command: "spree:install:migrations db:migrate"
+    automated: true
+    idempotent: true
+
+  - id: media
+    name: "Migrate legacy variant-pinned images to product-level media"
+    kind: rake
+    task: "spree:media:migrate_master_images_to_product_media"
+    automated: true
+    idempotent: true
+    notes: |
+      Enqueues one `Spree::Media::MigrateProductAssetsJob` per product onto
+      the `images` queue — confirm your job runner is processing that queue.
+      Storefront keeps working while jobs drain (old assets stay variant-pinned
+      until each job finishes). For large catalogs, tune with BATCH_SIZE=1000.
+
+  - id: channels
+    name: "Run the Channels upgrade (creates default channels, publications, order channel ids)"
+    kind: rake
+    task: "spree:channels:upgrade"
+    automated: true
+    idempotent: true
+    notes: |
+      Aggregator that runs four sub-tasks in order:
+        1. spree:channels:create_defaults
+        2. spree:upgrade:populate_publications
+        3. spree:channels:backfill_order_channel_ids
+        4. spree:channels:backfill_product_publication_dates
+      Until this runs, every product has store_id IS NULL and is invisible
+      to Product.for_store — admin lists, storefront catalog, and search
+      indexer all return empty.
+
+  - id: stock_reservations_cron
+    name: "Schedule Spree::StockReservations::ExpireJob to run every minute"
+    kind: manual
+    docs_anchor: "schedule-the-stock-reservations-expiry-job"
+    notes: |
+      Spree does NOT auto-schedule the cleanup. Choose the right config for
+      your job runner — sidekiq-cron, solid_queue, or good_job — see the
+      docs link for copy-paste configs. Skipping this lets expired
+      reservation rows accumulate indefinitely (correctness unaffected,
+      table growth unbounded).
+
+  - id: reservation_ttl
+    name: "(Optional) Tune the stock reservation TTL"
+    kind: manual
+    optional: true
+    docs_anchor: "optional-tune-the-reservation-ttl"
+    notes: |
+      Default is 10 minutes. Override globally via Spree::Config or
+      per-Store via store.preferred_stock_reservation_ttl_minutes.
+
+  - id: reservations_disable
+    name: "(Optional) Disable stock reservations entirely"
+    kind: manual
+    optional: true
+    docs_anchor: "optional-disable-stock-reservations"
+    notes: |
+      Reverts to pre-5.5 behavior (Quantifier returns raw count_on_hand,
+      no holds during checkout). Only do this if you can't adopt the new
+      behavior — see docs for the trade-offs.
+
+  - id: order_routing_legacy
+    name: "(Optional) Opt out of rules-based Order Routing"
+    kind: manual
+    optional: true
+    docs_anchor: "optional-opt-out-of-rules-based-order-routing"
+    notes: |
+      If you've heavily customized fulfillment and aren't ready for the
+      new Rules strategy, switch the store to Strategy::Legacy. Legacy is
+      slated for removal in 6.0 — temporary escape hatch only.
+
+  - id: review_breaking_changes
+    name: "Review behavior changes worth knowing"
+    kind: manual
+    docs_anchor: "behavior-changes-worth-knowing"
+    notes: |
+      Three changes you should audit your app against before deploying:
+        - Cart changes during checkout can now fail with insufficient stock
+        - Storefront availability drops faster under contention (active
+          reservations subtracted from on-hand)
+        - Payment method `type` is now a stable shorthand (e.g. "stripe")
+          rather than the full STI class name. Storefronts that match on
+          the legacy strings must add the shorthands — see docs.

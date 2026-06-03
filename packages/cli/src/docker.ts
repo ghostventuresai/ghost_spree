@@ -66,6 +66,29 @@ export async function dockerComposeExec(
   await execa('docker', args, { cwd: projectDir, stdio: 'inherit' })
 }
 
+// Non-streaming variant of dockerComposeExec: captures stdout instead of
+// inheriting the TTY. Use this when the CLI needs to parse the inner
+// command's output (manifest YAML, `bundle info` output, `Gemfile.lock` grep).
+//
+// Always passes -T so docker doesn't try to allocate a TTY in a pipe context.
+export async function dockerComposeExecCapture(
+  argv: string[],
+  projectDir: string,
+  options: Omit<DockerComposeExecOptions, 'tty'> = {},
+): Promise<string> {
+  const { service = 'web', env } = options
+  const args = ['compose', 'exec', '-T']
+  if (env) {
+    for (const [key, value] of Object.entries(env)) {
+      args.push('-e', `${key}=${value}`)
+    }
+  }
+  args.push(service, ...argv)
+
+  const { stdout } = await execa('docker', args, { cwd: projectDir })
+  return stdout
+}
+
 export async function streamLogs(service: string, projectDir: string): Promise<void> {
   await execa('docker', ['compose', 'logs', '-f', service], {
     cwd: projectDir,
