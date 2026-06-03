@@ -32,11 +32,61 @@ export async function rakeTask(
     .trim()
 }
 
-export async function railsConsole(projectDir: string): Promise<void> {
-  await execa('docker', ['compose', 'exec', 'web', 'bin/rails', 'c'], {
-    cwd: projectDir,
-    stdio: 'inherit',
-  })
+export interface DockerComposeExecOptions {
+  service?: string
+  tty?: boolean
+  env?: Record<string, string>
+}
+
+// Run a command inside a service container. The foundation for `spree exec`,
+// `spree rails`, `spree bundle`, `spree rake`, and `spree console`.
+//
+// Defaults to the `web` service and an interactive TTY. Pass `tty: false`
+// (which adds `-T`) for non-interactive callers that capture stdout — those
+// should use `rakeTask` above, which already does this.
+//
+// stdio is inherited so the command behaves transparently: a Rails console
+// stays interactive, a `bundle add` prints progress, an error exits with the
+// inner command's exit code.
+export async function dockerComposeExec(
+  argv: string[],
+  projectDir: string,
+  options: DockerComposeExecOptions = {},
+): Promise<void> {
+  const { service = 'web', tty = true, env } = options
+  const args = ['compose', 'exec']
+  if (!tty) args.push('-T')
+  if (env) {
+    for (const [key, value] of Object.entries(env)) {
+      args.push('-e', `${key}=${value}`)
+    }
+  }
+  args.push(service, ...argv)
+
+  await execa('docker', args, { cwd: projectDir, stdio: 'inherit' })
+}
+
+// Non-streaming variant of dockerComposeExec: captures stdout instead of
+// inheriting the TTY. Use this when the CLI needs to parse the inner
+// command's output (manifest YAML, `bundle info` output, `Gemfile.lock` grep).
+//
+// Always passes -T so docker doesn't try to allocate a TTY in a pipe context.
+export async function dockerComposeExecCapture(
+  argv: string[],
+  projectDir: string,
+  options: Omit<DockerComposeExecOptions, 'tty'> = {},
+): Promise<string> {
+  const { service = 'web', env } = options
+  const args = ['compose', 'exec', '-T']
+  if (env) {
+    for (const [key, value] of Object.entries(env)) {
+      args.push('-e', `${key}=${value}`)
+    }
+  }
+  args.push(service, ...argv)
+
+  const { stdout } = await execa('docker', args, { cwd: projectDir })
+  return stdout
 }
 
 export async function streamLogs(service: string, projectDir: string): Promise<void> {
